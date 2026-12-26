@@ -52,7 +52,7 @@ async function passesBackupPreflight(file: ImportFile): Promise<boolean> {
 
   // In any key order, a backup ends with an array, or with its version after one.
   const end = await file.slice(Math.max(0, file.size - PREFLIGHT_SLICE_BYTES), file.size).text()
-  return /\](?:\s*,\s*"version"\s*:\s*1)?\s*\}\s*$/.test(end)
+  return /\](?:\s*,\s*"version"\s*:\s*1(?:\.0+)?(?:[eE][+-]?0+)?)?\s*\}\s*$/.test(end)
 }
 
 const runs = (count: number) => (count === 1 ? "1 run" : `${count} runs`)
@@ -71,7 +71,7 @@ export function describeImport({ added, replaced, kept, leftOut, metricsRemoved 
     )
   }
   if (metricsRemoved) {
-    details.push("Your history is almost full, so the score details of some runs will be removed. Questions and answers stay.")
+    details.push("There is not enough room, so the score details of some runs will be removed. Questions and answers stay.")
   }
   const done = [
     merged ? "" : "No runs were added or replaced.",

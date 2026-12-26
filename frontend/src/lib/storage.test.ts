@@ -744,6 +744,27 @@ describe("BrowserStorage lifecycle contracts", () => {
       expect(await store.getHistory("saved")).toEqual(run("saved"))
     })
 
+    it.each([true, false])("asks before a full storage removes run metrics (accepted: %s)", async (accepted) => {
+      const store = new BrowserStorage()
+      await store.saveHistory(run("saved", { critiqueActivity: [] }))
+      const before = await store.exportJSON()
+      const setItem = window.localStorage.setItem
+      window.localStorage.setItem = (key, value) => {
+        if (value.includes("critiqueActivity")) throw new DOMException("Full", "QuotaExceededError")
+        setItem(key, value)
+      }
+      const full = { added: 1, replaced: 0, kept: 0, leftOut: 0, metricsRemoved: false }
+      const reduced = { ...full, metricsRemoved: true }
+      const confirm = vi.fn(async (summary: object) => {
+        expect(await store.exportJSON()).toBe(before)
+        return summary === confirm.mock.calls[0][0] || accepted
+      })
+      expect(await store.importJSON(exported(run("new")), confirm)).toEqual(accepted ? reduced : null)
+      expect(confirm.mock.calls).toEqual([[full], [reduced]])
+      if (accepted) expect(await store.getHistory("saved")).toEqual(run("saved"))
+      else expect(await store.exportJSON()).toBe(before)
+    })
+
     it("does not overwrite usage that is saved during an import", async () => {
       const usage = [{ provider: "groq", model: "newer", count: 9, tokens: 90 }]
       const values = new Map<string, unknown>()

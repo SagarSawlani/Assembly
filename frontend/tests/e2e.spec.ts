@@ -422,6 +422,8 @@ test.describe("Assembly End-to-End flow (stateless)", () => {
       })
       await page.goto(path)
       await showRuns()
+      // Shown once the page is interactive; a file chosen earlier is not noticed.
+      await expect(page.getByText(/No saved investigations|Nothing|No runs/i).first()).toBeVisible()
       const button = page.getByRole("button", { name: buttonName, exact: true })
       await button.focus()
       await choose("history.json", backup)

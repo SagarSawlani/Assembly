@@ -1,6 +1,7 @@
 "use client"
 
 import { useEffect, useRef, useState } from "react"
+import { usePathname } from "next/navigation"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -25,24 +26,32 @@ export function useHistoryImport() {
   const [importing, setImporting] = useState(false)
   const [question, setQuestion] = useState<ImportQuestion | null>(null)
 
-  // Leaving the page declines the import, whether it is asking or still reading.
-  const left = useRef(false)
-  const decline = useRef<() => void>(() => {})
+  // An effect runs once the button is enabled again and can take the focus.
+  const [returnFocus, setReturnFocus] = useState<{ to: Element | null }>({ to: null })
   useEffect(() => {
-    left.current = false
-    return () => {
-      left.current = true
-      decline.current()
-    }
-  }, [])
+    if (document.activeElement === document.body && returnFocus.to instanceof HTMLElement) returnFocus.to.focus()
+  }, [returnFocus])
 
-  const askToMerge = (summary: ImportSummary) =>
+  // Leaving the page declines the import, whether it is asking or still reading.
+  // The sidebar stays mounted between pages, so the path counts too.
+  const pathname = usePathname()
+  const current = useRef<{ decline: () => void } | null>(null)
+  useEffect(() => () => {
+    current.current?.decline()
+    current.current = null
+    setImporting(false)
+  }, [pathname])
+
+  const askToMerge = (summary: ImportSummary, operation: { decline: () => void }) =>
     new Promise<boolean>((resolve) => {
-      if (left.current) {
+      if (current.current !== operation) {
         resolve(false)
         return
       }
-      decline.current = () => resolve(false)
+      operation.decline = () => {
+        setQuestion(null)
+        resolve(false)
+      }
       // Nothing is being imported while the question is open.
       setImporting(false)
       setQuestion({
@@ -58,11 +67,15 @@ export function useHistoryImport() {
   const importFrom = async (input: HTMLInputElement) => {
     const file = input.files?.[0]
     if (!file || importing || question) return
+    // Inputs do not fire change again for the same file, so allow a retry.
+    input.value = ""
+    const operation = { decline: () => {} }
+    current.current = operation
     // The button is disabled while importing, which drops keyboard focus.
     const button = document.activeElement
     setImporting(true)
     try {
-      const summary = await importHistoryFile(file, (text) => storage.importJSON(text, askToMerge))
+      const summary = await importHistoryFile(file, (text) => storage.importJSON(text, (summary) => askToMerge(summary, operation)))
       if (summary) {
         toast({ title: "Import complete", description: describeImport(summary).result, variant: "success" })
       }
@@ -76,12 +89,12 @@ export function useHistoryImport() {
         duration: 7000,
       })
     } finally {
-      // Inputs do not fire change again for the same file, so allow a retry.
-      input.value = ""
-      setImporting(false)
-      requestAnimationFrame(() => {
-        if (document.activeElement === document.body && button instanceof HTMLElement) button.focus()
-      })
+      // Another page may have started its own import by now.
+      if (current.current === operation) {
+        current.current = null
+        setImporting(false)
+        setReturnFocus({ to: button })
+      }
     }
   }
 

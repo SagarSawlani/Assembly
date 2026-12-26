@@ -225,6 +225,10 @@ describe("History import file checks", () => {
       expect(file.size).toBeGreaterThan(MAX_IMPORT_FILE_SIZE)
       await expect(importHistoryFile(file, importJSON)).resolves.toBe(true)
     }
+    // Another program may write the version as 1.0.
+    const resaved = JSON.stringify({ history, usage, version: 1 }).replace(/1\}$/, "1.0 }")
+    await expect(importHistoryFile(makeByteBackedFile(resaved), importJSON)).resolves.toBe(true)
+
     for (const other of [{ version: 1, usage, extra: {}, history }, { version: 1, history, usage, extra: 1 }]) {
       const file = makeByteBackedFile(JSON.stringify(other))
       await expect(importHistoryFile(file, importJSON)).rejects.toThrow(/too large/)

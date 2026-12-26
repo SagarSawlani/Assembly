@@ -796,17 +796,31 @@ class BaseStorage implements StorageService {
       data = parseImport(text)
     }
 
+    let withMetrics = true
+    let confirmed: ImportSummary | null = null
     for (;;) {
       // Asked without the lock, so a run that finishes meanwhile can be saved.
-      const confirmed = confirm ? (await planImport(data)).summary : null
-      if (confirm && confirmed && !(await confirm(confirmed))) return null
+      if (confirm) {
+        const { summary } = await planImport(data, withMetrics)
+        if (!confirmed || !sameSummary(confirmed, summary)) {
+          if (!(await confirm(summary))) return null
+          confirmed = summary
+        }
+      }
 
       const merged = await this.withHistoryLock(async () => {
-        const { history, usage, summary } = await planImport(data)
+        const { history, usage, summary } = await planImport(data, withMetrics)
         // The history changed while the question was open: ask again.
         if (confirmed && !sameSummary(confirmed, summary)) return null
-        const complete = await writeWithRoom(history, (items) => idbSetImportState(items, usage))
-        return complete ? summary : { ...summary, metricsRemoved: true }
+        try {
+          await idbSetImportState(history, usage)
+          return summary
+        } catch (error) {
+          if (!history.some(hasRunMetrics)) throw error
+          // Storage may be full. Metrics are only given up after asking again.
+          withMetrics = false
+          return null
+        }
       })
       if (merged) {
         notifyHistoryChange()
@@ -817,7 +831,10 @@ class BaseStorage implements StorageService {
 }
 
 /** Merge a validated import with the saved data, without writing anything. */
-async function planImport(data: { history: HistoryRecord[]; usage: UsageRecord[] }): Promise<{
+async function planImport(
+  data: { history: HistoryRecord[]; usage: UsageRecord[] },
+  withMetrics: boolean,
+): Promise<{
   history: HistoryRecord[]
   usage: UsageRecord[]
   summary: ImportSummary
@@ -871,7 +888,7 @@ async function planImport(data: { history: HistoryRecord[]; usage: UsageRecord[]
 
   const nextUsage = [...mergedUsage.values()].slice(0, MAX_USAGE)
   const merged = [...mergedHistory.values()].slice(0, MAX_HISTORY)
-  const nextHistory = fitToSizeLimit(merged, nextUsage, imported)
+  const nextHistory = fitToSizeLimit(withMetrics ? merged : merged.map(withoutRunMetrics), nextUsage, imported)
   if (!nextHistory) {
     throw new Error(
       `This backup and your saved history together exceed ${MAX_BACKUP_IMPORT_MIB} MiB. No saved data was changed. Export your current history to keep a copy, delete runs you no longer need, then import again.`
@@ -890,18 +907,16 @@ function hasRunMetrics(record: HistoryRecord): boolean {
   return Boolean(record.consensusMetrics || record.critiqueActivity)
 }
 
-/** Write the history. If that fails, for example because storage is full, try once without run metrics and return false. */
+/** Write the history. If that fails, for example because storage is full, try once without run metrics. */
 async function writeWithRoom(
   history: HistoryRecord[],
   write: (history: HistoryRecord[]) => Promise<void>,
-): Promise<boolean> {
+): Promise<void> {
   try {
     await write(history)
-    return true
   } catch (error) {
     if (!history.some(hasRunMetrics)) throw error
     await write(history.map(withoutRunMetrics))
-    return false
   }
 }
 

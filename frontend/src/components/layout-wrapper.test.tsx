@@ -19,6 +19,7 @@ describe("public site route classification", () => {
 import { describe, it, expect, vi, beforeEach } from "vitest"
 import { render, screen, fireEvent, waitFor } from "@testing-library/react"
 
+let pathname = "/executions"
 const listHistory = vi.fn()
 const deleteHistory = vi.fn()
 const importJSON = vi.fn()
@@ -33,7 +34,7 @@ vi.mock("@/lib/storage", () => ({
   },
 }))
 vi.mock("next/navigation", () => ({
-  usePathname: () => "/executions",
+  usePathname: () => pathname,
   useRouter: () => ({ push: vi.fn() }),
   useSearchParams: () => new URLSearchParams(),
 }))
@@ -74,6 +75,42 @@ describe("SidebarContent history import", () => {
     expect(answered).not.toHaveBeenCalled()
     unmount()
     await waitFor(() => expect(answered).toHaveBeenCalledWith(false))
+  })
+
+  it("declines when another page opens but the sidebar stays, and allows a new import there", async () => {
+    listHistory.mockResolvedValue([])
+    const answered = vi.fn()
+    importJSON.mockImplementation(async (_text, confirm) => {
+      answered(await confirm(summary))
+      return null
+    })
+    const sidebar = <ToastProvider><SidebarContent /></ToastProvider>
+    const { rerender } = render(sidebar)
+    const goTo = (path: string) => {
+      pathname = path
+      rerender(<ToastProvider><SidebarContent /></ToastProvider>)
+    }
+    try {
+      // The question is open.
+      choose(async () => "{}")
+      await screen.findByText("Import this history file?")
+      goTo("/chat")
+      await waitFor(() => expect(answered.mock.calls).toEqual([[false]]))
+      await waitFor(() => expect(screen.queryByText("Import this history file?")).toBeNull())
+
+      // The file is still being read.
+      let finishRead: (text: string) => void = () => {}
+      choose(() => new Promise((resolve) => { finishRead = resolve }))
+      goTo("/history")
+      choose(async () => "{}")
+      await screen.findByText("Import this history file?")
+      finishRead("{}")
+      await waitFor(() => expect(answered.mock.calls).toEqual([[false], [false]]))
+      fireEvent.click(screen.getByRole("button", { name: "Import 1 run" }))
+      await waitFor(() => expect(answered.mock.calls).toEqual([[false], [false], [true]]))
+    } finally {
+      pathname = "/executions"
+    }
   })
 
   it("declines when the file is only read after the page was left", async () => {
