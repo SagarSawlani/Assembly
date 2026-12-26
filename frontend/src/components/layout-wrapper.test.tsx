@@ -56,7 +56,7 @@ function renderSidebar() {
 }
 
 describe("SidebarContent history import", () => {
-  const summary = { added: 1, replaced: 0, kept: 0, leftOut: 0, metricsRemoved: false }
+  const summary = { added: 1, replaced: 0, kept: 0, leftOut: 0, metricsRemoved: 0 }
   const choose = (text: () => Promise<string>) =>
     fireEvent.change(screen.getByLabelText("Import history JSON file"), {
       target: { files: [{ name: "history.json", type: "application/json", size: 2, text }] },
@@ -97,6 +97,7 @@ describe("SidebarContent history import", () => {
       goTo("/chat")
       await waitFor(() => expect(answered.mock.calls).toEqual([[false]]))
       await waitFor(() => expect(screen.queryByText("Import this history file?")).toBeNull())
+      expect(await screen.findByText(/opened another page, so nothing was imported/)).toBeTruthy()
 
       // The file is still being read.
       let finishRead: (text: string) => void = () => {}

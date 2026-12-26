@@ -53,15 +53,17 @@ export default function HistoryPage() {
   const inputRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
-    let active = true
+    // Only the newest read counts; an older one may end after it.
+    let newest = 0
     const sync = () => {
+      const read = ++newest
       storage
         .listHistory()
         .then((next) => {
-          if (active) setRecords(next)
+          if (read === newest) setRecords(next)
         })
         .catch(() => {
-          if (active) {
+          if (read === newest) {
             toast({
               title: "History unavailable",
               description: "Browser storage is blocked in this context. Runs still work, but they cannot be listed.",
@@ -70,14 +72,14 @@ export default function HistoryPage() {
           }
         })
         .finally(() => {
-          if (active) setLoading(false)
+          if (read === newest) setLoading(false)
         })
     }
     sync()
     // Also covers an import started from the sidebar.
     window.addEventListener("assembly:history-change", sync)
     return () => {
-      active = false
+      newest = -1
       window.removeEventListener("assembly:history-change", sync)
     }
   }, [toast])

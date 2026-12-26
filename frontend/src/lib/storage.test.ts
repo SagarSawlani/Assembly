@@ -677,7 +677,7 @@ describe("BrowserStorage lifecycle contracts", () => {
         expect(await store.exportJSON()).toBe(before)
         return true
       })
-      const summary = { added: 1, replaced: 1, kept: 1, leftOut: 0, metricsRemoved: false }
+      const summary = { added: 1, replaced: 1, kept: 1, leftOut: 0, metricsRemoved: 0 }
       const file = exported(
         run("new"), run("replaced", { answer: "Option B." }), run("kept", { answer: "", status: "running" }),
       )
@@ -714,7 +714,7 @@ describe("BrowserStorage lifecycle contracts", () => {
       const saved = Array.from({ length: 199 }, (_, i) => run(`saved-${i}`))
       local.set("assembly:history", JSON.stringify(saved))
       const store = new BrowserStorage()
-      const summary = { added: 1, replaced: 1, kept: 0, leftOut: 2, metricsRemoved: false }
+      const summary = { added: 1, replaced: 1, kept: 0, leftOut: 2, metricsRemoved: 0 }
       const file = exported(run("new-1"), run("new-2"), run("new-3"), run("saved-198"))
       expect(await store.importJSON(file, async () => true)).toEqual(summary)
       const ids = (await store.listHistory()).map((item) => item.id)
@@ -725,7 +725,7 @@ describe("BrowserStorage lifecycle contracts", () => {
     it("counts runs of a file that is itself over the limit", async () => {
       const file = exported(...Array.from({ length: 203 }, (_, i) => run(`new-${i}`)))
       const confirm = vi.fn(async () => true)
-      const summary = { added: 200, replaced: 0, kept: 0, leftOut: 3, metricsRemoved: false }
+      const summary = { added: 200, replaced: 0, kept: 0, leftOut: 3, metricsRemoved: 0 }
       expect(await new BrowserStorage().importJSON(file, confirm)).toEqual(summary)
       expect(confirm.mock.calls).toEqual([[summary]])
     })
@@ -739,7 +739,7 @@ describe("BrowserStorage lifecycle contracts", () => {
         setItem(key, value)
       }
       expect(await store.importJSON(exported())).toEqual({
-        added: 0, replaced: 0, kept: 0, leftOut: 0, metricsRemoved: true,
+        added: 0, replaced: 0, kept: 0, leftOut: 0, metricsRemoved: 1,
       })
       expect(await store.getHistory("saved")).toEqual(run("saved"))
     })
@@ -753,8 +753,8 @@ describe("BrowserStorage lifecycle contracts", () => {
         if (value.includes("critiqueActivity")) throw new DOMException("Full", "QuotaExceededError")
         setItem(key, value)
       }
-      const full = { added: 1, replaced: 0, kept: 0, leftOut: 0, metricsRemoved: false }
-      const reduced = { ...full, metricsRemoved: true }
+      const full = { added: 1, replaced: 0, kept: 0, leftOut: 0, metricsRemoved: 0 }
+      const reduced = { ...full, metricsRemoved: 1 }
       const confirm = vi.fn(async (summary: object) => {
         expect(await store.exportJSON()).toBe(before)
         return summary === confirm.mock.calls[0][0] || accepted
@@ -763,6 +763,55 @@ describe("BrowserStorage lifecycle contracts", () => {
       expect(confirm.mock.calls).toEqual([[full], [reduced]])
       if (accepted) expect(await store.getHistory("saved")).toEqual(run("saved"))
       else expect(await store.exportJSON()).toBe(before)
+    })
+
+    it("asks again when even more run metrics have to be removed", async () => {
+      const store = new BrowserStorage()
+      await store.saveHistory(run("saved", { critiqueActivity: [] }))
+      // Over the size limit with the new run's metrics. Without them it fits,
+      // but the browser then has no room for the saved run's metrics either.
+      const encode = TextEncoder.prototype.encode
+      const spy = vi.spyOn(TextEncoder.prototype, "encode").mockImplementation(function (this: TextEncoder, text) {
+        const isBackup = text?.startsWith("{\n")
+        const tooLarge = isBackup && JSON.parse(text!).history.some((item: HistoryRecord) => item.id === "new" && item.critiqueActivity)
+        return tooLarge ? { byteLength: MAX_BACKUP_EXPORT_BYTES + 1 } as Uint8Array<ArrayBuffer> : encode.call(this, text)
+      })
+      const setItem = window.localStorage.setItem
+      window.localStorage.setItem = (key, value) => {
+        if (value.includes("critiqueActivity")) throw new DOMException("Full", "QuotaExceededError")
+        setItem(key, value)
+      }
+      const confirm = vi.fn(async () => true)
+      try {
+        await store.importJSON(exported(run("new", { critiqueActivity: [] })), confirm)
+      } finally {
+        spy.mockRestore()
+      }
+      const summary = { added: 1, replaced: 0, kept: 0, leftOut: 0 }
+      expect(confirm.mock.calls).toEqual([
+        [{ ...summary, metricsRemoved: 1 }],
+        [{ ...summary, metricsRemoved: 2 }],
+      ])
+    })
+
+    it("reports a failed rollback instead of asking again", async () => {
+      const store = new BrowserStorage()
+      await store.saveHistory(run("saved", { critiqueActivity: [] }))
+      const setItem = window.localStorage.setItem
+      const dispatchEvent = vi.fn()
+      Object.assign(window, { dispatchEvent })
+      let writes = 0
+      window.localStorage.setItem = (key, value) => {
+        // The history is written. Then the usage and the rollback both fail.
+        writes += 1
+        if (writes > 1) throw new DOMException("Full", "QuotaExceededError")
+        setItem(key, value)
+      }
+      const confirm = vi.fn(async () => true)
+      await expect(store.importJSON(exported(run("new")), confirm)).rejects.toThrow(/rollback could not be confirmed/)
+      expect(confirm).toHaveBeenCalledOnce()
+      // The lists show what is really saved now.
+      expect(dispatchEvent).toHaveBeenCalledOnce()
     })
 
     it("does not overwrite usage that is saved during an import", async () => {
@@ -791,9 +840,24 @@ describe("BrowserStorage lifecycle contracts", () => {
       })
       await store.importJSON(exported(run("new")), confirm)
       expect(confirm.mock.calls).toEqual([
-        [{ added: 1, replaced: 0, kept: 0, leftOut: 0, metricsRemoved: false }],
-        [{ added: 0, replaced: 1, kept: 0, leftOut: 0, metricsRemoved: false }],
+        [{ added: 1, replaced: 0, kept: 0, leftOut: 0, metricsRemoved: 0 }],
+        [{ added: 0, replaced: 1, kept: 0, leftOut: 0, metricsRemoved: 0 }],
       ])
+    })
+
+    it("asks again when other runs are affected, even if the counts are the same", async () => {
+      const store = new BrowserStorage()
+      await store.saveHistory(run("a"))
+      const confirm = vi.fn(async () => {
+        if (confirm.mock.calls.length === 1) {
+          await store.deleteHistory("a")
+          await store.saveHistory(run("b"))
+        }
+        return true
+      })
+      await store.importJSON(exported(run("a"), run("b")), confirm)
+      const summary = { added: 1, replaced: 1, kept: 0, leftOut: 0, metricsRemoved: 0 }
+      expect(confirm.mock.calls).toEqual([[summary], [summary]])
     })
 
     it("keeps the saved history when the write fails after confirming", async () => {
@@ -801,7 +865,8 @@ describe("BrowserStorage lifecycle contracts", () => {
       await store.saveHistory(run("saved"))
       const before = local.get("assembly:history")
       setLocalStorage({ full: true })
-      await expect(store.importJSON(exported(run("new")), async () => true)).rejects.toBeInstanceOf(StorageError)
+      // Nothing was written, so there is nothing to roll back or to warn about.
+      await expect(store.importJSON(exported(run("new")), async () => true)).rejects.toThrow(/unavailable or full/)
       expect(local.get("assembly:history")).toBe(before)
     })
   })

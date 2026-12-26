@@ -203,6 +203,11 @@ describe("History import file checks", () => {
     expect(importJSON).not.toHaveBeenCalled()
   })
 
+  it("explains that a file could not be read", async () => {
+    const file = { ...makeByteBackedFile("{}"), text: () => Promise.reject(new DOMException("NotReadableError")) }
+    await expect(importHistoryFile(file, vi.fn())).rejects.toThrow(/could not be read.*history was not changed/)
+  })
+
   it("accepts a .json file that the browser reports without a type", async () => {
     const file = { name: "History.JSON", type: "", size: 2, text: vi.fn().mockResolvedValue("{}") }
     await expect(importHistoryFile(file, async () => "imported")).resolves.toBe("imported")
@@ -239,27 +244,25 @@ describe("History import file checks", () => {
   it("scans the start of a large file once, even when it ends inside a string", async () => {
     const usage = [{ provider: "p", model: '"'.repeat(200_000), count: 1, tokens: 1 }]
     const file = makeByteBackedFile(JSON.stringify({ usage, version: 1, history: ["x".repeat(MAX_IMPORT_FILE_SIZE)] }))
-    const started = performance.now()
+    // Scanning again from every quote would run into the test's time limit.
     await expect(importHistoryFile(file, async () => true)).resolves.toBe(true)
-    // Scanning again from every quote takes many seconds here.
-    expect(performance.now() - started).toBeLessThan(2_000)
-  }, 60_000)
+  })
 
   it("explains what an import changes", () => {
-    const mixed = describeImport({ added: 1, replaced: 2, kept: 1, leftOut: 3, metricsRemoved: false })
+    const mixed = describeImport({ added: 1, replaced: 2, kept: 1, leftOut: 3, metricsRemoved: 0 })
     expect(mixed.intro).toContain("This file has 7 runs. 3 will be merged")
     expect(mixed.details).toHaveLength(4)
     expect(mixed.details[3]).toContain("3 runs won't fit, because your history holds up to 200 runs")
     expect(mixed.action).toBe("Import 3 runs")
     expect(mixed.result).toBe("1 run added. 2 runs replaced. 3 runs didn't fit.")
 
-    const none = describeImport({ added: 0, replaced: 0, kept: 0, leftOut: 0, metricsRemoved: false })
+    const none = describeImport({ added: 0, replaced: 0, kept: 0, leftOut: 0, metricsRemoved: 0 })
     expect(none.intro).toContain("None will be merged")
     expect(none.details).toEqual([])
     expect(none.result).toBe("No runs were added or replaced.")
 
-    const full = describeImport({ added: 0, replaced: 0, kept: 0, leftOut: 0, metricsRemoved: true })
-    expect(full.details[0]).toMatch(/score details of some runs will be removed/)
-    expect(full.result).toMatch(/score details of some runs were removed/)
+    const full = describeImport({ added: 0, replaced: 0, kept: 0, leftOut: 0, metricsRemoved: 1 })
+    expect(full.details[0]).toMatch(/score details of 1 run will be removed/)
+    expect(full.result).toMatch(/score details of 1 run were removed/)
   })
 })

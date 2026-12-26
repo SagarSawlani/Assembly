@@ -78,6 +78,8 @@ export function useHistoryImport() {
       const summary = await importHistoryFile(file, (text) => storage.importJSON(text, (summary) => askToMerge(summary, operation)))
       if (summary) {
         toast({ title: "Import complete", description: describeImport(summary).result, variant: "success" })
+      } else if (current.current !== operation) {
+        toast({ title: "Import cancelled", description: "You opened another page, so nothing was imported." })
       }
     } catch (error) {
       toast({

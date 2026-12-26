@@ -40,19 +40,25 @@ function rootKeys(start: string): string[] {
   return keys
 }
 
+function readText(source: Pick<Blob, "text">): Promise<string> {
+  return source.text().catch(() => {
+    throw new Error("This file could not be read. Check that you can open it, then try again. Your existing history was not changed.")
+  })
+}
+
 /**
  * Reject a large file that cannot be an Assembly backup from its start and end
- * alone. A valid backup always passes; the full file is validated after it is read.
+ * alone. Exports pass in any key order; the full file is validated after it is read.
  */
 async function passesBackupPreflight(file: ImportFile): Promise<boolean> {
   if (typeof file.slice !== "function") return false
-  const start = await file.slice(0, PREFLIGHT_SLICE_BYTES).text()
+  const start = await readText(file.slice(0, PREFLIGHT_SLICE_BYTES))
   if (!start.trimStart().startsWith("{")) return false
   if (rootKeys(start).some((key) => key !== "version" && key !== "history" && key !== "usage")) return false
 
   // In any key order, a backup ends with an array, or with its version after one.
-  const end = await file.slice(Math.max(0, file.size - PREFLIGHT_SLICE_BYTES), file.size).text()
-  return /\](?:\s*,\s*"version"\s*:\s*1(?:\.0+)?(?:[eE][+-]?0+)?)?\s*\}\s*$/.test(end)
+  const end = await readText(file.slice(Math.max(0, file.size - PREFLIGHT_SLICE_BYTES), file.size))
+  return /\](?:\s*,\s*"version"\s*:\s*[\d.eE+-]+)?\s*\}\s*$/.test(end)
 }
 
 const runs = (count: number) => (count === 1 ? "1 run" : `${count} runs`)
@@ -71,19 +77,22 @@ export function describeImport({ added, replaced, kept, leftOut, metricsRemoved 
     )
   }
   if (metricsRemoved) {
-    details.push("There is not enough room, so the score details of some runs will be removed. Questions and answers stay.")
+    details.push(
+      `Not everything can be stored, so the score details of ${runs(metricsRemoved)} will be removed. ` +
+      "Questions and answers stay."
+    )
   }
   const done = [
     merged ? "" : "No runs were added or replaced.",
     added && `${runs(added)} added.`,
     replaced && `${runs(replaced)} replaced.`,
     leftOut && `${runs(leftOut)} didn't fit.`,
-    metricsRemoved && "To save space, the score details of some runs were removed.",
+    metricsRemoved && `To save space, the score details of ${runs(metricsRemoved)} were removed.`,
   ]
   return {
     intro: `This file has ${runs(merged + kept + leftOut)}. ` + (merged
       ? `${merged} will be merged into the history on this device.`
-      : "None will be merged into your history, but its usage totals will be."),
+      : "None will be merged into your history. Usage totals in the file, if any, will be."),
     details,
     action: merged ? `Import ${runs(merged)}` : "Import",
     result: done.filter(Boolean).join(" "),
@@ -115,7 +124,7 @@ export async function importHistoryFile<T>(
     throw new Error(TOO_LARGE_EXTERNAL_MSG)
   }
 
-  const text = await file.text()
+  const text = await readText(file)
   if (isLargeFile) {
     let raw: unknown
     try {
