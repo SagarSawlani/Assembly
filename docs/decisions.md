@@ -882,3 +882,9 @@ Append-only log of significant technical and product decisions.
 - Context: A desktop WebSocket was registered for live events before its replay had finished, so a new event could arrive ahead of older ones. Clients ignore events older than the last one they saw, so those updates were lost. This was already the case before #182.
 - Decision: Hold live events for a socket while it is replaying, send them in order after the replay, then switch to live delivery. Replayed events use the same 2-second limit as live ones (`WS_SEND_SECONDS`), so a client that stops reading is closed instead of collecting held events.
 - Consequences: A reconnecting client gets each event once, in order. A slow replay does not delay the run. A client that takes over 2 seconds to accept one replayed event must reconnect.
+
+## 2026-12-26 — Issue #114: history imports ask before merging
+
+- Context: Both import buttons merged a file as soon as it was chosen. Runs beyond the 200-run limit were left out without a message, and the size check from #74 was only used by its tests.
+- Decision: Both buttons share one flow (`frontend/src/components/history-import.tsx`): check the type and size, read and validate the file, work out the result, ask, then write. The question gives the number of runs that are added, replaced, skipped and left out. It is asked without holding the history lock, so a run that finishes meanwhile is still saved. If the counts changed by then, it is asked again.
+- Consequences: Cancelling, an invalid file or a failed write leaves the saved history unchanged. The size limits are the same as before.

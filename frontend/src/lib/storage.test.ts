@@ -664,6 +664,88 @@ describe("BrowserStorage lifecycle contracts", () => {
     expect(await store.listHistory()).toEqual([baseRecord])
   })
 
+  describe("import confirmation", () => {
+    const exported = (...history: object[]) => JSON.stringify({ version: 1, history, usage: [] })
+    const run = (id: string, extra: object = {}) => ({ ...baseRecord, id, ...extra })
+
+    it("reports what would change before writing anything", async () => {
+      const store = new BrowserStorage()
+      await store.saveHistory(run("replaced"))
+      await store.saveHistory(run("kept"))
+      const before = await store.exportJSON()
+      const confirm = vi.fn(async () => {
+        expect(await store.exportJSON()).toBe(before)
+        return true
+      })
+      const summary = { added: 1, replaced: 1, kept: 1, leftOut: 0 }
+      const file = exported(
+        run("new"), run("replaced", { answer: "Option B." }), run("kept", { answer: "", status: "running" }),
+      )
+      expect(await store.importJSON(file, confirm)).toEqual(summary)
+      expect(confirm.mock.calls).toEqual([[summary]])
+      expect(await store.getHistory("new")).not.toBeNull()
+      expect((await store.getHistory("replaced"))?.answer).toBe("Option B.")
+      expect((await store.getHistory("kept"))?.answer).toBe(baseRecord.answer)
+    })
+
+    it("changes nothing when it is declined", async () => {
+      const store = new BrowserStorage()
+      await store.saveHistory(run("saved"))
+      const before = await store.exportJSON()
+      expect(await store.importJSON(exported(run("new")), async () => false)).toBeNull()
+      expect(await store.exportJSON()).toBe(before)
+    })
+
+    it.each([
+      ["malformed JSON", "{nope", /valid JSON/],
+      ["an invalid record", exported(run("new"), { id: "broken" }), /invalid history record at row 2/],
+      ["another version", JSON.stringify({ version: 2, history: [], usage: [] }), /Unsupported/],
+    ])("rejects %s without asking", async (_name, text, message) => {
+      const store = new BrowserStorage()
+      await store.saveHistory(run("saved"))
+      const before = await store.exportJSON()
+      const confirm = vi.fn(async () => true)
+      await expect(store.importJSON(text, confirm)).rejects.toThrow(message)
+      expect(confirm).not.toHaveBeenCalled()
+      expect(await store.exportJSON()).toBe(before)
+    })
+
+    it("counts the runs beyond the limit and keeps every saved run", async () => {
+      const saved = Array.from({ length: 199 }, (_, i) => run(`saved-${i}`))
+      local.set("assembly:history", JSON.stringify(saved))
+      const store = new BrowserStorage()
+      const summary = { added: 1, replaced: 1, kept: 0, leftOut: 2 }
+      const file = exported(run("new-1"), run("new-2"), run("new-3"), run("saved-198"))
+      expect(await store.importJSON(file, async () => true)).toEqual(summary)
+      const ids = (await store.listHistory()).map((item) => item.id)
+      expect(ids).toHaveLength(200)
+      expect(ids).toEqual(expect.arrayContaining([...saved.map((item) => item.id), "new-1"]))
+    })
+
+    it("asks again when the history changed while the question was open", async () => {
+      const store = new BrowserStorage()
+      const confirm = vi.fn(async () => {
+        // The run finishes and is saved while the first question is open.
+        if (confirm.mock.calls.length === 1) await store.saveHistory(run("new"))
+        return true
+      })
+      await store.importJSON(exported(run("new")), confirm)
+      expect(confirm.mock.calls).toEqual([
+        [{ added: 1, replaced: 0, kept: 0, leftOut: 0 }],
+        [{ added: 0, replaced: 1, kept: 0, leftOut: 0 }],
+      ])
+    })
+
+    it("keeps the saved history when the write fails after confirming", async () => {
+      const store = new BrowserStorage()
+      await store.saveHistory(run("saved"))
+      const before = local.get("assembly:history")
+      setLocalStorage({ full: true })
+      await expect(store.importJSON(exported(run("new")), async () => true)).rejects.toBeInstanceOf(StorageError)
+      expect(local.get("assembly:history")).toBe(before)
+    })
+  })
+
   it("measures the history once when it fits", async () => {
     const store = new BrowserStorage()
     const encode = vi.spyOn(TextEncoder.prototype, "encode")

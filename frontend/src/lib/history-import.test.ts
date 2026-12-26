@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest"
 import {
+  describeImport,
   importHistoryFile,
   MAX_IMPORT_FILE_SIZE,
 } from "./history-import"
@@ -30,6 +31,8 @@ function makeByteBackedFile(content: string) {
   const blob = new Blob([content], { type: "application/json" })
   const textSpy = vi.fn(() => blob.text())
   return {
+    name: "history.json",
+    type: "application/json",
     size: blob.size,
     slice: (start?: number, end?: number) => blob.slice(start, end),
     text: textSpy,
@@ -43,6 +46,8 @@ describe("History import file size validation", () => {
 
   it("allows a 4 MiB file", async () => {
     const file = {
+      name: "history.json",
+      type: "application/json",
       size: 4 * 1024 * 1024,
       text: vi.fn().mockResolvedValue("{}"),
     }
@@ -57,6 +62,8 @@ describe("History import file size validation", () => {
 
   it("allows a file exactly 5 MiB", async () => {
     const file = {
+      name: "history.json",
+      type: "application/json",
       size: MAX_IMPORT_FILE_SIZE,
       text: vi.fn().mockResolvedValue("{}"),
     }
@@ -71,6 +78,8 @@ describe("History import file size validation", () => {
 
   it("rejects a file larger than 5 MiB before reading it", async () => {
     const file = {
+      name: "history.json",
+      type: "application/json",
       size: 6 * 1024 * 1024,
       text: vi.fn().mockResolvedValue("{}"),
     }
@@ -183,4 +192,46 @@ describe("History import file size validation", () => {
     expect(emptyHistoryFile.text).not.toHaveBeenCalled()
     expect(importEmptySpoof).not.toHaveBeenCalled()
   }, 15_000)
+})
+
+describe("History import file checks", () => {
+  it("rejects a file that is not JSON before reading it", async () => {
+    const file = { name: "notes.txt", type: "text/plain", size: 10, text: vi.fn() }
+    const importJSON = vi.fn()
+    await expect(importHistoryFile(file, importJSON)).rejects.toThrow(/isn't a history file/)
+    expect(file.text).not.toHaveBeenCalled()
+    expect(importJSON).not.toHaveBeenCalled()
+  })
+
+  it("accepts a .json file that the browser reports without a type", async () => {
+    const file = { name: "History.JSON", type: "", size: 2, text: vi.fn().mockResolvedValue("{}") }
+    await expect(importHistoryFile(file, async () => "imported")).resolves.toBe("imported")
+  })
+
+  it("accepts a large backup in any key order and rejects an unknown root key", async () => {
+    const history = Array.from({ length: 24 }, (_, i) => ({ id: `r${i}`, answer: 'x"]}'.repeat(60_000) }))
+    const usage = [{ provider: "google", model: "a]b}", count: 1, tokens: 2 }]
+    const importJSON = vi.fn().mockResolvedValue(true)
+    for (const backup of [{ usage, history, version: 1 }, { version: 1, usage, history }, { history, version: 1, usage }]) {
+      const file = makeByteBackedFile(JSON.stringify(backup))
+      expect(file.size).toBeGreaterThan(MAX_IMPORT_FILE_SIZE)
+      await expect(importHistoryFile(file, importJSON)).resolves.toBe(true)
+    }
+    const extra = makeByteBackedFile(JSON.stringify({ version: 1, usage, extra: {}, history }))
+    await expect(importHistoryFile(extra, importJSON)).rejects.toThrow(/too large/)
+    expect(extra.text).not.toHaveBeenCalled()
+  })
+
+  it("explains what an import changes", () => {
+    const mixed = describeImport({ added: 1, replaced: 2, kept: 1, leftOut: 3 })
+    expect(mixed.intro).toContain("This file has 7 runs. 3 will be merged")
+    expect(mixed.details).toHaveLength(4)
+    expect(mixed.details[3]).toContain("3 runs won't fit, because your history holds up to 200 runs")
+    expect(mixed.action).toBe("Import 3 runs")
+    expect(mixed.result).toBe("1 run added. 2 runs replaced. 3 runs didn't fit.")
+
+    const none = describeImport({ added: 0, replaced: 0, kept: 0, leftOut: 0 })
+    expect(none.intro).toContain("None will be merged")
+    expect(none.details).toEqual([])
+  })
 })
