@@ -1,6 +1,6 @@
 "use client"
 
-import { useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -25,8 +25,24 @@ export function useHistoryImport() {
   const [importing, setImporting] = useState(false)
   const [question, setQuestion] = useState<ImportQuestion | null>(null)
 
+  // Leaving the page declines the import, whether it is asking or still reading.
+  const left = useRef(false)
+  const decline = useRef<() => void>(() => {})
+  useEffect(() => {
+    left.current = false
+    return () => {
+      left.current = true
+      decline.current()
+    }
+  }, [])
+
   const askToMerge = (summary: ImportSummary) =>
     new Promise<boolean>((resolve) => {
+      if (left.current) {
+        resolve(false)
+        return
+      }
+      decline.current = () => resolve(false)
       // Nothing is being imported while the question is open.
       setImporting(false)
       setQuestion({

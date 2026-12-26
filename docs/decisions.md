@@ -887,4 +887,4 @@ Append-only log of significant technical and product decisions.
 
 - Context: Both import buttons merged a file as soon as it was chosen. Runs beyond the 200-run limit were left out without a message, and the size check from #74 was only used by its tests.
 - Decision: Both buttons share one flow (`frontend/src/components/history-import.tsx`): check the type and size, read and validate the file, work out the result, ask, then write. The question gives the number of runs that are added, replaced, skipped and left out. It is asked without holding the history lock, so a run that finishes meanwhile is still saved. If the counts changed by then, it is asked again.
-- Consequences: Cancelling, an invalid file or a failed write leaves the saved history unchanged. The size limits are the same as before.
+- Consequences: Cancelling or an invalid file leaves the saved history unchanged. So does a failed IndexedDB write, because history and usage are written in one transaction. The `localStorage` fallback puts the previous values back after a failed write. If that fails too, the app says that it could not confirm it. The size limits are the same as before.

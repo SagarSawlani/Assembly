@@ -18,67 +18,47 @@ const PREFLIGHT_SLICE_BYTES = 128 * 1024
 const TOO_LARGE_EXTERNAL_MSG =
   "This file is too large to import. Maximum allowed size is 5 MiB. Your existing history was not changed."
 
-/** Keys of the root object in ``snippet``, which starts at nesting ``depth``. */
-function extractTopLevelKeys(snippet: string, depth: number): string[] {
+/** Names of the root object's keys in the start of a JSON file. The start may end anywhere. */
+function rootKeys(start: string): string[] {
   const keys: string[] = []
-  let previous = ""
-  for (const [token] of snippet.matchAll(/"[^"\\]*(?:\\.[^"\\]*)*"|[[\]{}:]/g)) {
-    if (token === "{" || token === "[") depth += 1
-    else if (token === "}" || token === "]") depth -= 1
-    else if (token === ":" && depth === 1) keys.push(previous.slice(1, -1))
-    previous = token
+  let depth = 0
+  let lastString = ""
+  let stringStart = -1
+  for (let i = 0; i < start.length; i += 1) {
+    const char = start[i]
+    if (stringStart >= 0) {
+      if (char === "\\") i += 1
+      else if (char === '"') {
+        lastString = start.slice(stringStart, i)
+        stringStart = -1
+      }
+    } else if (char === '"') stringStart = i + 1
+    else if (char === "{" || char === "[") depth += 1
+    else if (char === "}" || char === "]") depth -= 1
+    else if (char === ":" && depth === 1) keys.push(lastString)
   }
   return keys
 }
 
+/**
+ * Reject a large file that cannot be an Assembly backup from its start and end
+ * alone. A valid backup always passes; the full file is validated after it is read.
+ */
 async function passesBackupPreflight(file: ImportFile): Promise<boolean> {
   if (typeof file.slice !== "function") return false
-  const head = await file.slice(0, PREFLIGHT_SLICE_BYTES).text()
-  if (!head.trimStart().startsWith("{")) return false
+  const start = await file.slice(0, PREFLIGHT_SLICE_BYTES).text()
+  if (!start.trimStart().startsWith("{")) return false
+  if (rootKeys(start).some((key) => key !== "version" && key !== "history" && key !== "usage")) return false
 
-  const tailStart = Math.max(0, file.size - PREFLIGHT_SLICE_BYTES)
-  const tail = await file.slice(tailStart, file.size).text()
-  if (!tail.trimEnd().endsWith("}")) return false
-
-  const hasVersion1 = /"version"\s*:\s*1\b/.test(head) || /"version"\s*:\s*1\b/.test(tail)
-  const hasHistoryArray = /"history"\s*:\s*\[/.test(head) || /"history"\s*:\s*\[/.test(tail)
-  const hasUsageArray = /"usage"\s*:\s*\[/.test(head) || /"usage"\s*:\s*\[/.test(tail)
-  if (!hasVersion1 || !hasHistoryArray || !hasUsageArray) return false
-
-  // An empty history array cannot legitimately produce a backup > 5 MiB.
-  if (/"history"\s*:\s*\[\s*\]/.test(head) || /"history"\s*:\s*\[\s*\]/.test(tail)) {
-    return false
-  }
-
-  // Reject any top-level key that is not version, history, or usage.
-  const headPrefix = head.split(/"history"\s*:\s*\[/)[0]
-  for (const key of extractTopLevelKeys(headPrefix, 0)) {
-    if (key !== "version" && key !== "history" && key !== "usage") return false
-  }
-
-  const lastBracketIndex = tail.lastIndexOf("]")
-  if (lastBracketIndex !== -1) {
-    const tailSuffix = tail.slice(lastBracketIndex + 1)
-    for (const key of extractTopLevelKeys(tailSuffix, 1)) {
-      if (key !== "version" && key !== "history" && key !== "usage") return false
-    }
-  }
-
-  const tailClosing = tail.trimEnd()
-  const validTailEnd =
-    /\}(?:\s*\])?\s*,?\s*"(?:usage|version)"\s*:\s*(?:\[[^\]]*\]|1)\s*\}$/.test(tailClosing) ||
-    /\}\s*\]\s*\}$/.test(tailClosing)
-  if (!validTailEnd) {
-    return false
-  }
-
-  return true
+  // In any key order, a backup ends with an array, or with its version after one.
+  const end = await file.slice(Math.max(0, file.size - PREFLIGHT_SLICE_BYTES), file.size).text()
+  return /\](?:\s*,\s*"version"\s*:\s*1)?\s*\}\s*$/.test(end)
 }
 
 const runs = (count: number) => (count === 1 ? "1 run" : `${count} runs`)
 
 /** Explain an import to the user, before it (``intro``, ``details``, ``action``) and after it (``result``). */
-export function describeImport({ added, replaced, kept, leftOut }: ImportSummary) {
+export function describeImport({ added, replaced, kept, leftOut, metricsRemoved }: ImportSummary) {
   const merged = added + replaced
   const details: string[] = []
   if (added) details.push(`${added === 1 ? "1 new run" : `${added} new runs`} will be added.`)
@@ -90,14 +70,23 @@ export function describeImport({ added, replaced, kept, leftOut }: ImportSummary
       "To make room, cancel and delete runs you no longer need."
     )
   }
-  const done = [added && `${runs(added)} added.`, replaced && `${runs(replaced)} replaced.`, leftOut && `${runs(leftOut)} didn't fit.`]
+  if (metricsRemoved) {
+    details.push("Your history is almost full, so the score details of some runs will be removed. Questions and answers stay.")
+  }
+  const done = [
+    merged ? "" : "No runs were added or replaced.",
+    added && `${runs(added)} added.`,
+    replaced && `${runs(replaced)} replaced.`,
+    leftOut && `${runs(leftOut)} didn't fit.`,
+    metricsRemoved && "To save space, the score details of some runs were removed.",
+  ]
   return {
     intro: `This file has ${runs(merged + kept + leftOut)}. ` + (merged
       ? `${merged} will be merged into the history on this device.`
-      : "None will be merged into your history. Only its usage totals will be updated."),
+      : "None will be merged into your history, but its usage totals will be."),
     details,
     action: merged ? `Import ${runs(merged)}` : "Import",
-    result: done.filter(Boolean).join(" ") || "Your saved runs did not change.",
+    result: done.filter(Boolean).join(" "),
   }
 }
 

@@ -212,26 +212,50 @@ describe("History import file checks", () => {
     const history = Array.from({ length: 24 }, (_, i) => ({ id: `r${i}`, answer: 'x"]}'.repeat(60_000) }))
     const usage = [{ provider: "google", model: "a]b}", count: 1, tokens: 2 }]
     const importJSON = vi.fn().mockResolvedValue(true)
-    for (const backup of [{ usage, history, version: 1 }, { version: 1, usage, history }, { history, version: 1, usage }]) {
+    const longUsage = [{ ...usage[0], model: "m".repeat(200_000) }]
+    for (const backup of [
+      { usage, history, version: 1 },
+      { version: 1, usage, history },
+      { history, version: 1, usage },
+      { history, version: 1, usage: [] },
+      { version: 1, history, usage: longUsage },
+      { usage: longUsage, version: 1, history },
+    ]) {
       const file = makeByteBackedFile(JSON.stringify(backup))
       expect(file.size).toBeGreaterThan(MAX_IMPORT_FILE_SIZE)
       await expect(importHistoryFile(file, importJSON)).resolves.toBe(true)
     }
-    const extra = makeByteBackedFile(JSON.stringify({ version: 1, usage, extra: {}, history }))
-    await expect(importHistoryFile(extra, importJSON)).rejects.toThrow(/too large/)
-    expect(extra.text).not.toHaveBeenCalled()
+    for (const other of [{ version: 1, usage, extra: {}, history }, { version: 1, history, usage, extra: 1 }]) {
+      const file = makeByteBackedFile(JSON.stringify(other))
+      await expect(importHistoryFile(file, importJSON)).rejects.toThrow(/too large/)
+      expect(file.text).not.toHaveBeenCalled()
+    }
   })
 
+  it("scans the start of a large file once, even when it ends inside a string", async () => {
+    const usage = [{ provider: "p", model: '"'.repeat(200_000), count: 1, tokens: 1 }]
+    const file = makeByteBackedFile(JSON.stringify({ usage, version: 1, history: ["x".repeat(MAX_IMPORT_FILE_SIZE)] }))
+    const started = performance.now()
+    await expect(importHistoryFile(file, async () => true)).resolves.toBe(true)
+    // Scanning again from every quote takes many seconds here.
+    expect(performance.now() - started).toBeLessThan(2_000)
+  }, 60_000)
+
   it("explains what an import changes", () => {
-    const mixed = describeImport({ added: 1, replaced: 2, kept: 1, leftOut: 3 })
+    const mixed = describeImport({ added: 1, replaced: 2, kept: 1, leftOut: 3, metricsRemoved: false })
     expect(mixed.intro).toContain("This file has 7 runs. 3 will be merged")
     expect(mixed.details).toHaveLength(4)
     expect(mixed.details[3]).toContain("3 runs won't fit, because your history holds up to 200 runs")
     expect(mixed.action).toBe("Import 3 runs")
     expect(mixed.result).toBe("1 run added. 2 runs replaced. 3 runs didn't fit.")
 
-    const none = describeImport({ added: 0, replaced: 0, kept: 0, leftOut: 0 })
+    const none = describeImport({ added: 0, replaced: 0, kept: 0, leftOut: 0, metricsRemoved: false })
     expect(none.intro).toContain("None will be merged")
     expect(none.details).toEqual([])
+    expect(none.result).toBe("No runs were added or replaced.")
+
+    const full = describeImport({ added: 0, replaced: 0, kept: 0, leftOut: 0, metricsRemoved: true })
+    expect(full.details[0]).toMatch(/score details of some runs will be removed/)
+    expect(full.result).toMatch(/score details of some runs were removed/)
   })
 })

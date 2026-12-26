@@ -54,6 +54,44 @@ function renderSidebar() {
   )
 }
 
+describe("SidebarContent history import", () => {
+  const summary = { added: 1, replaced: 0, kept: 0, leftOut: 0, metricsRemoved: false }
+  const choose = (text: () => Promise<string>) =>
+    fireEvent.change(screen.getByLabelText("Import history JSON file"), {
+      target: { files: [{ name: "history.json", type: "application/json", size: 2, text }] },
+    })
+
+  it("declines an open question when the page is left", async () => {
+    listHistory.mockResolvedValue([])
+    const answered = vi.fn()
+    importJSON.mockImplementation(async (_text, confirm) => {
+      answered(await confirm(summary))
+      return null
+    })
+    const { unmount } = renderSidebar()
+    choose(async () => "{}")
+    expect(await screen.findByText("Import this history file?")).toBeTruthy()
+    expect(answered).not.toHaveBeenCalled()
+    unmount()
+    await waitFor(() => expect(answered).toHaveBeenCalledWith(false))
+  })
+
+  it("declines when the file is only read after the page was left", async () => {
+    listHistory.mockResolvedValue([])
+    const answered = vi.fn()
+    importJSON.mockImplementation(async (_text, confirm) => {
+      answered(await confirm(summary))
+      return null
+    })
+    let finishRead: (text: string) => void = () => {}
+    const { unmount } = renderSidebar()
+    choose(() => new Promise((resolve) => { finishRead = resolve }))
+    unmount()
+    finishRead("{}")
+    await waitFor(() => expect(answered).toHaveBeenCalledWith(false))
+  })
+})
+
 describe("SidebarContent history loading", () => {
   beforeEach(() => {
     vi.clearAllMocks()

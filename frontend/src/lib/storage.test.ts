@@ -77,7 +77,7 @@ function setIndexedDB(
   }
   vi.stubGlobal("indexedDB", {
     open: () => {
-      const request: { result?: unknown; onsuccess?: () => void } = { result: { transaction } }
+      const request: { result?: unknown; onsuccess?: () => void } = { result: { transaction, close: () => {} } }
       queueMicrotask(() => request.onsuccess?.())
       return request
     },
@@ -677,7 +677,7 @@ describe("BrowserStorage lifecycle contracts", () => {
         expect(await store.exportJSON()).toBe(before)
         return true
       })
-      const summary = { added: 1, replaced: 1, kept: 1, leftOut: 0 }
+      const summary = { added: 1, replaced: 1, kept: 1, leftOut: 0, metricsRemoved: false }
       const file = exported(
         run("new"), run("replaced", { answer: "Option B." }), run("kept", { answer: "", status: "running" }),
       )
@@ -714,12 +714,51 @@ describe("BrowserStorage lifecycle contracts", () => {
       const saved = Array.from({ length: 199 }, (_, i) => run(`saved-${i}`))
       local.set("assembly:history", JSON.stringify(saved))
       const store = new BrowserStorage()
-      const summary = { added: 1, replaced: 1, kept: 0, leftOut: 2 }
+      const summary = { added: 1, replaced: 1, kept: 0, leftOut: 2, metricsRemoved: false }
       const file = exported(run("new-1"), run("new-2"), run("new-3"), run("saved-198"))
       expect(await store.importJSON(file, async () => true)).toEqual(summary)
       const ids = (await store.listHistory()).map((item) => item.id)
       expect(ids).toHaveLength(200)
       expect(ids).toEqual(expect.arrayContaining([...saved.map((item) => item.id), "new-1"]))
+    })
+
+    it("counts runs of a file that is itself over the limit", async () => {
+      const file = exported(...Array.from({ length: 203 }, (_, i) => run(`new-${i}`)))
+      const confirm = vi.fn(async () => true)
+      const summary = { added: 200, replaced: 0, kept: 0, leftOut: 3, metricsRemoved: false }
+      expect(await new BrowserStorage().importJSON(file, confirm)).toEqual(summary)
+      expect(confirm.mock.calls).toEqual([[summary]])
+    })
+
+    it("reports when a full storage removes run metrics", async () => {
+      const store = new BrowserStorage()
+      await store.saveHistory(run("saved", { critiqueActivity: [] }))
+      const setItem = window.localStorage.setItem
+      window.localStorage.setItem = (key, value) => {
+        if (value.includes("critiqueActivity")) throw new DOMException("Full", "QuotaExceededError")
+        setItem(key, value)
+      }
+      expect(await store.importJSON(exported())).toEqual({
+        added: 0, replaced: 0, kept: 0, leftOut: 0, metricsRemoved: true,
+      })
+      expect(await store.getHistory("saved")).toEqual(run("saved"))
+    })
+
+    it("does not overwrite usage that is saved during an import", async () => {
+      const usage = [{ provider: "groq", model: "newer", count: 9, tokens: 90 }]
+      const values = new Map<string, unknown>()
+      setIndexedDB(values, { rejectsWrite: () => false })
+      const store = new BrowserStorage()
+      let saving: Promise<void> | undefined
+      const get = values.get.bind(values)
+      values.get = (key) => {
+        // A run ends right after the import has read the usage.
+        if (key === "usage") saving ??= store.setUsage(usage)
+        return get(key)
+      }
+      await store.importJSON(exported(run("new")))
+      await saving
+      expect(await store.getUsage()).toEqual(usage)
     })
 
     it("asks again when the history changed while the question was open", async () => {
@@ -731,8 +770,8 @@ describe("BrowserStorage lifecycle contracts", () => {
       })
       await store.importJSON(exported(run("new")), confirm)
       expect(confirm.mock.calls).toEqual([
-        [{ added: 1, replaced: 0, kept: 0, leftOut: 0 }],
-        [{ added: 0, replaced: 1, kept: 0, leftOut: 0 }],
+        [{ added: 1, replaced: 0, kept: 0, leftOut: 0, metricsRemoved: false }],
+        [{ added: 0, replaced: 1, kept: 0, leftOut: 0, metricsRemoved: false }],
       ])
     })
 
