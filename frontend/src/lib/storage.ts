@@ -118,6 +118,8 @@ export interface ImportSummary {
   leftOut: number
   /** New and saved runs that lose their metrics because there is no room for them. */
   metricsRemoved: number
+  /** Usage totals of the file beyond the ``MAX_USAGE`` limit. */
+  usageLeftOut: number
 }
 
 export type ConfirmImport = (summary: ImportSummary) => Promise<boolean>
@@ -638,9 +640,9 @@ function validateImportPayload(raw: unknown): { history: HistoryRecord[]; usage:
     })
   })
   return {
-    // Not limited here: the import counts the runs that do not fit.
+    // Not limited here: the import counts what does not fit.
     history: [...historyById.values()],
-    usage: [...usageByKey.values()].slice(0, MAX_USAGE),
+    usage: [...usageByKey.values()],
   }
 }
 
@@ -799,12 +801,12 @@ class BaseStorage implements StorageService {
     }
 
     let withMetrics = true
-    let confirmed: string | null = null
+    let confirmed: ImportEffect | null = null
     for (;;) {
       // Asked without the lock, so a run that finishes meanwhile can be saved.
       if (confirm) {
         const { summary, effect } = await planImport(data, withMetrics)
-        if (confirmed !== effect) {
+        if (!confirmed || !sameEffect(confirmed, effect)) {
           if (!(await confirm(summary))) return null
           confirmed = effect
         }
@@ -813,7 +815,7 @@ class BaseStorage implements StorageService {
       const merged = await this.withHistoryLock(async () => {
         const { history, usage, summary, effect } = await planImport(data, withMetrics)
         // The history changed while the question was open: ask again.
-        if (confirm && confirmed !== effect) return null
+        if (confirmed && !sameEffect(confirmed, effect)) return null
         try {
           await idbSetImportState(history, usage)
           return summary
@@ -834,6 +836,16 @@ class BaseStorage implements StorageService {
   }
 }
 
+/** What an import does to each run and usage total, with the saved run that it replaces. */
+type ImportEffect = Array<{ outcome: keyof ImportSummary; id: string; replaces?: HistoryRecord }>
+
+/** Equal counts are not enough: other runs may be affected, or a replaced run may have a newer answer. */
+function sameEffect(a: ImportEffect, b: ImportEffect): boolean {
+  return a.length === b.length && a.every((item, index) =>
+    item.outcome === b[index].outcome && item.id === b[index].id
+    && JSON.stringify(item.replaces) === JSON.stringify(b[index].replaces))
+}
+
 /** Merge a validated import with the saved data, without writing anything. */
 async function planImport(
   data: { history: HistoryRecord[]; usage: UsageRecord[] },
@@ -842,8 +854,7 @@ async function planImport(
   history: HistoryRecord[]
   usage: UsageRecord[]
   summary: ImportSummary
-  /** Which runs the import affects, and how. Equal counts can hide different runs. */
-  effect: string
+  effect: ImportEffect
 }> {
   const currentHistory = (await idbGet<unknown>("history")) ?? []
   const currentUsage = (await idbGet<unknown>("usage")) ?? []
@@ -857,8 +868,8 @@ async function planImport(
     : []
 
   const mergedHistory = new Map(history.map((item) => [item.id, item]))
-  const summary: ImportSummary = { added: 0, replaced: 0, kept: 0, leftOut: 0, metricsRemoved: 0 }
-  const affected: string[][] = []
+  const summary: ImportSummary = { added: 0, replaced: 0, kept: 0, leftOut: 0, metricsRemoved: 0, usageLeftOut: 0 }
+  const effect: ImportEffect = []
 
   const imported = new Set<string>()
   for (const item of data.history) {
@@ -868,7 +879,7 @@ async function planImport(
       ? (isOlderCopy(item, current) ? "kept" : "replaced")
       : (mergedHistory.size >= MAX_HISTORY ? "leftOut" : "added")
     summary[outcome] += 1
-    affected.push([outcome, item.id])
+    effect.push({ outcome, id: item.id, ...(outcome === "replaced" ? { replaces: current } : {}) })
     if (outcome === "kept" || outcome === "leftOut") continue
     mergedHistory.set(item.id, current ? withStoredRunMetrics(item, current) : item)
     imported.add(item.id)
@@ -889,7 +900,12 @@ async function planImport(
     } : item)
   }
 
+  // Saved totals come first here too.
   const nextUsage = [...mergedUsage.values()].slice(0, MAX_USAGE)
+  for (const key of [...mergedUsage.keys()].slice(MAX_USAGE)) {
+    summary.usageLeftOut += 1
+    effect.push({ outcome: "usageLeftOut", id: key })
+  }
   const merged = [...mergedHistory.values()].slice(0, MAX_HISTORY)
   const nextHistory = fitToSizeLimit(withMetrics ? merged : merged.map(withoutRunMetrics), nextUsage, imported)
   if (!nextHistory) {
@@ -900,9 +916,9 @@ async function planImport(
   merged.forEach((item, index) => {
     if (!hasRunMetrics(item) || hasRunMetrics(nextHistory[index])) return
     summary.metricsRemoved += 1
-    affected.push(["metricsRemoved", item.id])
+    effect.push({ outcome: "metricsRemoved", id: item.id })
   })
-  return { history: nextHistory, usage: nextUsage, summary, effect: JSON.stringify(affected) }
+  return { history: nextHistory, usage: nextUsage, summary, effect }
 }
 
 function hasRunMetrics(record: HistoryRecord): boolean {

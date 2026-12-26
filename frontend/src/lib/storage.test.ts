@@ -677,7 +677,7 @@ describe("BrowserStorage lifecycle contracts", () => {
         expect(await store.exportJSON()).toBe(before)
         return true
       })
-      const summary = { added: 1, replaced: 1, kept: 1, leftOut: 0, metricsRemoved: 0 }
+      const summary = { added: 1, replaced: 1, kept: 1, leftOut: 0, metricsRemoved: 0, usageLeftOut: 0 }
       const file = exported(
         run("new"), run("replaced", { answer: "Option B." }), run("kept", { answer: "", status: "running" }),
       )
@@ -714,7 +714,7 @@ describe("BrowserStorage lifecycle contracts", () => {
       const saved = Array.from({ length: 199 }, (_, i) => run(`saved-${i}`))
       local.set("assembly:history", JSON.stringify(saved))
       const store = new BrowserStorage()
-      const summary = { added: 1, replaced: 1, kept: 0, leftOut: 2, metricsRemoved: 0 }
+      const summary = { added: 1, replaced: 1, kept: 0, leftOut: 2, metricsRemoved: 0, usageLeftOut: 0 }
       const file = exported(run("new-1"), run("new-2"), run("new-3"), run("saved-198"))
       expect(await store.importJSON(file, async () => true)).toEqual(summary)
       const ids = (await store.listHistory()).map((item) => item.id)
@@ -725,7 +725,7 @@ describe("BrowserStorage lifecycle contracts", () => {
     it("counts runs of a file that is itself over the limit", async () => {
       const file = exported(...Array.from({ length: 203 }, (_, i) => run(`new-${i}`)))
       const confirm = vi.fn(async () => true)
-      const summary = { added: 200, replaced: 0, kept: 0, leftOut: 3, metricsRemoved: 0 }
+      const summary = { added: 200, replaced: 0, kept: 0, leftOut: 3, metricsRemoved: 0, usageLeftOut: 0 }
       expect(await new BrowserStorage().importJSON(file, confirm)).toEqual(summary)
       expect(confirm.mock.calls).toEqual([[summary]])
     })
@@ -739,7 +739,7 @@ describe("BrowserStorage lifecycle contracts", () => {
         setItem(key, value)
       }
       expect(await store.importJSON(exported())).toEqual({
-        added: 0, replaced: 0, kept: 0, leftOut: 0, metricsRemoved: 1,
+        added: 0, replaced: 0, kept: 0, leftOut: 0, metricsRemoved: 1, usageLeftOut: 0,
       })
       expect(await store.getHistory("saved")).toEqual(run("saved"))
     })
@@ -753,8 +753,8 @@ describe("BrowserStorage lifecycle contracts", () => {
         if (value.includes("critiqueActivity")) throw new DOMException("Full", "QuotaExceededError")
         setItem(key, value)
       }
-      const full = { added: 1, replaced: 0, kept: 0, leftOut: 0, metricsRemoved: 0 }
-      const reduced = { ...full, metricsRemoved: 1 }
+      const full = { added: 1, replaced: 0, kept: 0, leftOut: 0, metricsRemoved: 0, usageLeftOut: 0 }
+      const reduced = { ...full, metricsRemoved: 1, usageLeftOut: 0 }
       const confirm = vi.fn(async (summary: object) => {
         expect(await store.exportJSON()).toBe(before)
         return summary === confirm.mock.calls[0][0] || accepted
@@ -789,8 +789,8 @@ describe("BrowserStorage lifecycle contracts", () => {
       }
       const summary = { added: 1, replaced: 0, kept: 0, leftOut: 0 }
       expect(confirm.mock.calls).toEqual([
-        [{ ...summary, metricsRemoved: 1 }],
-        [{ ...summary, metricsRemoved: 2 }],
+        [{ ...summary, metricsRemoved: 1, usageLeftOut: 0 }],
+        [{ ...summary, metricsRemoved: 2, usageLeftOut: 0 }],
       ])
     })
 
@@ -840,8 +840,8 @@ describe("BrowserStorage lifecycle contracts", () => {
       })
       await store.importJSON(exported(run("new")), confirm)
       expect(confirm.mock.calls).toEqual([
-        [{ added: 1, replaced: 0, kept: 0, leftOut: 0, metricsRemoved: 0 }],
-        [{ added: 0, replaced: 1, kept: 0, leftOut: 0, metricsRemoved: 0 }],
+        [{ added: 1, replaced: 0, kept: 0, leftOut: 0, metricsRemoved: 0, usageLeftOut: 0 }],
+        [{ added: 0, replaced: 1, kept: 0, leftOut: 0, metricsRemoved: 0, usageLeftOut: 0 }],
       ])
     })
 
@@ -856,8 +856,51 @@ describe("BrowserStorage lifecycle contracts", () => {
         return true
       })
       await store.importJSON(exported(run("a"), run("b")), confirm)
-      const summary = { added: 1, replaced: 1, kept: 0, leftOut: 0, metricsRemoved: 0 }
+      const summary = { added: 1, replaced: 1, kept: 0, leftOut: 0, metricsRemoved: 0, usageLeftOut: 0 }
       expect(confirm.mock.calls).toEqual([[summary], [summary]])
+    })
+
+    it.each([true, false])("asks again when a run it replaces gets a newer answer (accepted: %s)", async (accepted) => {
+      const store = new BrowserStorage()
+      await store.saveHistory(run("a", { answer: "", status: "running" }))
+      const confirm = vi.fn(async () => {
+        if (confirm.mock.calls.length > 1) return accepted
+        await store.saveHistory(run("a", { answer: "Newer answer." }))
+        return true
+      })
+      await store.importJSON(exported(run("a", { answer: "Answer in the file." })), confirm)
+      expect(confirm).toHaveBeenCalledTimes(2)
+      expect((await store.getHistory("a"))?.answer).toBe(accepted ? "Answer in the file." : "Newer answer.")
+    })
+
+    it("does not ask again when only other runs change", async () => {
+      const store = new BrowserStorage()
+      await store.saveHistory(run("a"))
+      const confirm = vi.fn(async () => {
+        await store.saveHistory(run("other"))
+        return true
+      })
+      await store.importJSON(exported(run("a", { answer: "Answer in the file." })), confirm)
+      expect(confirm).toHaveBeenCalledOnce()
+      expect(await store.getHistory("other")).toEqual(run("other"))
+    })
+
+    it("counts the usage totals that do not fit", async () => {
+      const usage = (model: string, count: number) => ({ provider: "groq", model, count, tokens: count })
+      const store = new BrowserStorage()
+      await store.setUsage(Array.from({ length: 199 }, (_, i) => usage(`saved-${i}`, 1)))
+      const file = JSON.stringify({
+        version: 1, history: [],
+        usage: [usage("saved-0", 5), ...Array.from({ length: 203 }, (_, i) => usage(`new-${i}`, 1))],
+      })
+      const confirm = vi.fn(async () => true)
+      const summary = { added: 0, replaced: 0, kept: 0, leftOut: 0, metricsRemoved: 0, usageLeftOut: 202 }
+      expect(await store.importJSON(file, confirm)).toEqual(summary)
+      expect(confirm.mock.calls).toEqual([[summary]])
+      const saved = await store.getUsage()
+      expect(saved).toHaveLength(200)
+      expect(saved[0]).toEqual(usage("saved-0", 5))
+      expect(saved[199]).toEqual(usage("new-0", 1))
     })
 
     it("keeps the saved history when the write fails after confirming", async () => {

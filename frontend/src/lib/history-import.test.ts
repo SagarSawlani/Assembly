@@ -249,20 +249,24 @@ describe("History import file checks", () => {
   })
 
   it("explains what an import changes", () => {
-    const mixed = describeImport({ added: 1, replaced: 2, kept: 1, leftOut: 3, metricsRemoved: 0 })
+    const mixed = describeImport({ added: 1, replaced: 2, kept: 1, leftOut: 3, metricsRemoved: 0, usageLeftOut: 0 })
     expect(mixed.intro).toContain("This file has 7 runs. 3 will be merged")
     expect(mixed.details).toHaveLength(4)
     expect(mixed.details[3]).toContain("3 runs won't fit, because your history holds up to 200 runs")
     expect(mixed.action).toBe("Import 3 runs")
     expect(mixed.result).toBe("1 run added. 2 runs replaced. 3 runs didn't fit.")
 
-    const none = describeImport({ added: 0, replaced: 0, kept: 0, leftOut: 0, metricsRemoved: 0 })
+    const none = describeImport({ added: 0, replaced: 0, kept: 0, leftOut: 0, metricsRemoved: 0, usageLeftOut: 0 })
     expect(none.intro).toContain("None will be merged")
     expect(none.details).toEqual([])
     expect(none.result).toBe("No runs were added or replaced.")
 
-    const full = describeImport({ added: 0, replaced: 0, kept: 0, leftOut: 0, metricsRemoved: 1 })
+    const full = describeImport({ added: 0, replaced: 0, kept: 0, leftOut: 0, metricsRemoved: 1, usageLeftOut: 0 })
     expect(full.details[0]).toMatch(/score details of 1 run will be removed/)
     expect(full.result).toMatch(/score details of 1 run were removed/)
+
+    const usage = describeImport({ added: 0, replaced: 0, kept: 0, leftOut: 0, metricsRemoved: 0, usageLeftOut: 3 })
+    expect(usage.details[0]).toMatch(/Usage totals of 3 models won't fit/)
+    expect(usage.result).toMatch(/Usage totals of 3 models didn't fit/)
   })
 })

@@ -56,11 +56,24 @@ function renderSidebar() {
 }
 
 describe("SidebarContent history import", () => {
-  const summary = { added: 1, replaced: 0, kept: 0, leftOut: 0, metricsRemoved: 0 }
+  const summary = { added: 1, replaced: 0, kept: 0, leftOut: 0, metricsRemoved: 0, usageLeftOut: 0 }
   const choose = (text: () => Promise<string>) =>
     fireEvent.change(screen.getByLabelText("Import history JSON file"), {
       target: { files: [{ name: "history.json", type: "application/json", size: 2, text }] },
     })
+
+  it("says why it asks a second time", async () => {
+    listHistory.mockResolvedValue([])
+    importJSON.mockImplementation(async (_text, confirm) => (await confirm(summary)) && (await confirm(summary)) && null)
+    renderSidebar()
+    choose(async () => "{}")
+    await screen.findByText("Import this history file?")
+    expect(screen.queryByText(/Your history or the free storage changed/)).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: "Import 1 run" }))
+    expect(await screen.findByText(/Your history or the free storage changed/)).toBeTruthy()
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }))
+    await waitFor(() => expect(screen.queryByText("Import this history file?")).toBeNull())
+  })
 
   it("declines an open question when the page is left", async () => {
     listHistory.mockResolvedValue([])

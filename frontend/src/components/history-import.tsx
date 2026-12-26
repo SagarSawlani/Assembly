@@ -17,7 +17,14 @@ import { storage, type ImportSummary } from "@/lib/storage"
 
 interface ImportQuestion {
   summary: ImportSummary
+  /** The import was confirmed before, but it would now do something else. */
+  again: boolean
   answer: (confirmed: boolean) => void
+}
+
+interface ImportOperation {
+  confirmed: boolean
+  decline: () => void
 }
 
 /** Import flow shared by the sidebar and the history page. Render ``importDialog`` next to the button. */
@@ -35,14 +42,14 @@ export function useHistoryImport() {
   // Leaving the page declines the import, whether it is asking or still reading.
   // The sidebar stays mounted between pages, so the path counts too.
   const pathname = usePathname()
-  const current = useRef<{ decline: () => void } | null>(null)
+  const current = useRef<ImportOperation | null>(null)
   useEffect(() => () => {
     current.current?.decline()
     current.current = null
     setImporting(false)
   }, [pathname])
 
-  const askToMerge = (summary: ImportSummary, operation: { decline: () => void }) =>
+  const askToMerge = (summary: ImportSummary, operation: ImportOperation) =>
     new Promise<boolean>((resolve) => {
       if (current.current !== operation) {
         resolve(false)
@@ -56,7 +63,9 @@ export function useHistoryImport() {
       setImporting(false)
       setQuestion({
         summary,
+        again: operation.confirmed,
         answer: (confirmed) => {
+          operation.confirmed = confirmed
           setQuestion(null)
           setImporting(confirmed)
           resolve(confirmed)
@@ -69,7 +78,7 @@ export function useHistoryImport() {
     if (!file || importing || question) return
     // Inputs do not fire change again for the same file, so allow a retry.
     input.value = ""
-    const operation = { decline: () => {} }
+    const operation: ImportOperation = { confirmed: false, decline: () => {} }
     current.current = operation
     // The button is disabled while importing, which drops keyboard focus.
     const button = document.activeElement
@@ -107,7 +116,10 @@ export function useHistoryImport() {
         <DialogContent className="max-h-[85vh] overflow-y-auto rounded-2xl border border-border p-6 sm:max-w-md">
           <DialogHeader>
             <DialogTitle className="text-lg font-bold">Import this history file?</DialogTitle>
-            <DialogDescription>{text.intro}</DialogDescription>
+            <DialogDescription>
+              {question.again && "Your history or the free storage changed, so please check this again. "}
+              {text.intro}
+            </DialogDescription>
           </DialogHeader>
           {text.details.length > 0 && (
             <ul className="list-disc space-y-1 pl-5 text-sm">

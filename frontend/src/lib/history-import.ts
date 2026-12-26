@@ -4,6 +4,7 @@ import {
   MAX_BACKUP_IMPORT_MIB,
   MAX_HISTORY,
   MAX_HISTORY_FILE_SIZE,
+  MAX_USAGE,
 } from "./history-file-limits"
 import type { ImportSummary } from "./storage"
 
@@ -64,7 +65,8 @@ async function passesBackupPreflight(file: ImportFile): Promise<boolean> {
 const runs = (count: number) => (count === 1 ? "1 run" : `${count} runs`)
 
 /** Explain an import to the user, before it (``intro``, ``details``, ``action``) and after it (``result``). */
-export function describeImport({ added, replaced, kept, leftOut, metricsRemoved }: ImportSummary) {
+export function describeImport({ added, replaced, kept, leftOut, metricsRemoved, usageLeftOut }: ImportSummary) {
+  const models = usageLeftOut === 1 ? "1 model" : `${usageLeftOut} models`
   const merged = added + replaced
   const details: string[] = []
   if (added) details.push(`${added === 1 ? "1 new run" : `${added} new runs`} will be added.`)
@@ -82,12 +84,14 @@ export function describeImport({ added, replaced, kept, leftOut, metricsRemoved 
       "Questions and answers stay."
     )
   }
+  if (usageLeftOut) details.push(`Usage totals of ${models} won't fit, because up to ${MAX_USAGE} are kept.`)
   const done = [
     merged ? "" : "No runs were added or replaced.",
     added && `${runs(added)} added.`,
     replaced && `${runs(replaced)} replaced.`,
     leftOut && `${runs(leftOut)} didn't fit.`,
     metricsRemoved && `To save space, the score details of ${runs(metricsRemoved)} were removed.`,
+    usageLeftOut && `Usage totals of ${models} didn't fit.`,
   ]
   return {
     intro: `This file has ${runs(merged + kept + leftOut)}. ` + (merged
