@@ -405,7 +405,8 @@ function normalizeTeamList(raw: unknown): HistoryTeamMember[] {
   })
 }
 
-function normalizeFeedList(raw: unknown): ActivityFeedEntry[] {
+/** An entry without a time gets the run's, so that reading a run twice gives the same result. */
+function normalizeFeedList(raw: unknown, runTime: string): ActivityFeedEntry[] {
   if (!Array.isArray(raw)) return []
   const validTypes = ["info", "success", "warning", "error"] as const
   return raw.slice(0, 50).flatMap((item): ActivityFeedEntry[] => {
@@ -416,7 +417,7 @@ function normalizeFeedList(raw: unknown): ActivityFeedEntry[] {
       : "info"
     return [{
       id: item.id.slice(0, 80),
-      timestamp: typeof item.timestamp === "string" ? item.timestamp.slice(0, 64) : new Date().toISOString(),
+      timestamp: (typeof item.timestamp === "string" ? item.timestamp : runTime).slice(0, 64),
       message: item.message.slice(0, 500),
       type,
     }]
@@ -526,7 +527,7 @@ function normalizeHistory(
   }
   const normalizedTeam = normalizeTeamList(value.team)
   if (normalizedTeam.length > 0) record.team = normalizedTeam
-  const normalizedFeed = normalizeFeedList(value.feed)
+  const normalizedFeed = normalizeFeedList(value.feed, value.created_at)
   if (normalizedFeed.length > 0) record.feed = normalizedFeed
   if (Array.isArray(value.attachments)) {
     let totalAttachmentBytes = 0

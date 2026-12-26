@@ -873,6 +873,24 @@ describe("BrowserStorage lifecycle contracts", () => {
       expect((await store.getHistory("a"))?.answer).toBe(accepted ? "Answer in the file." : "Newer answer.")
     })
 
+    it("asks once when a saved run has an activity entry without a time", async () => {
+      local.set("assembly:history", JSON.stringify([run("a", { feed: [{ id: "f", message: "Started", type: "info" }] })]))
+      const store = new BrowserStorage()
+      const confirm = vi.fn(async () => {
+        // The clock moves on while the question is open.
+        await new Promise((resolve) => setTimeout(resolve, 5))
+        return confirm.mock.calls.length < 3
+      })
+      expect(await store.importJSON(exported(run("a")), confirm)).not.toBeNull()
+      expect(confirm).toHaveBeenCalledOnce()
+    })
+
+    it("reads a saved run the same way every time", async () => {
+      local.set("assembly:history", JSON.stringify([run("a", { feed: [{ id: "f", message: "Started", type: "info" }] })]))
+      const feed = (await new BrowserStorage().getHistory("a"))?.feed
+      expect(feed).toEqual([{ id: "f", message: "Started", type: "info", timestamp: baseRecord.created_at }])
+    })
+
     it("does not ask again when only other runs change", async () => {
       const store = new BrowserStorage()
       await store.saveHistory(run("a"))
